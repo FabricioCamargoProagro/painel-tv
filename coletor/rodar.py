@@ -72,15 +72,35 @@ def entrar(url: str, email: str, senha: str) -> str:
     return token
 
 
-def versoes_recentes(url: str, token: str, n: int = 3) -> list[dict]:
-    """As n versões mais recentes do histórico, da mais nova para a mais antiga (pela data_geracao)."""
+def ler_historico(url: str, token: str) -> list[dict]:
+    """Todas as versões do histórico, da mais nova para a mais antiga (pela data_geracao)."""
     r = requests.get(f"{url}/gestao-propostas/historico", headers={**CABECALHOS, "Authorization": f"Bearer {token}"}, timeout=60)
     if not r.ok:
         raise Falha(f"histórico da gestão de propostas falhou (HTTP {r.status_code})")
     itens = [i for i in (r.json() or {}).get("itens", []) if i.get("arquivo") and i.get("data_geracao")]
     if not itens:
         raise Falha("o histórico não tem nenhuma versão da planilha")
-    return sorted(itens, key=lambda i: g._iso_brasilia(i["data_geracao"]), reverse=True)[:n]
+    return sorted(itens, key=lambda i: g._iso_brasilia(i["data_geracao"]), reverse=True)
+
+
+def versoes_recentes(url: str, token: str, n: int = 3) -> list[dict]:
+    """As n versões mais recentes do histórico, da mais nova para a mais antiga (pela data_geracao)."""
+    return ler_historico(url, token)[:n]
+
+
+def resumo_historico(itens: list[dict], n: int = 15) -> list[dict]:
+    """Hora, tipo e quantas propostas novas/atualizadas cada versão trouxe — só números: o `novas_detalhe`
+    do backend pode ter nome de segurado e não entra. Vai DENTRO do pacote cifrado (mostra o ritmo do backend)."""
+    def qtd(v):
+        if isinstance(v, (list, tuple, dict)):
+            return len(v)
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return None
+    return [{"gerada_em": g._iso_brasilia(i["data_geracao"]).isoformat(timespec="minutes"),
+             "tipo": str(i.get("tipo") or "")[:20], "novas": qtd(i.get("novas")),
+             "atualizadas": qtd(i.get("atualizadas"))} for i in itens[:n]]
 
 
 ESSENCIAIS = ("Situação", "fechaSuscripcionProposta", "Prêmio total (R$)", "UF", "Cultura")
@@ -148,7 +168,8 @@ def main() -> int:
             url = _env("SUBSCRICAO_URL").rstrip("/")
             token = entrar(url, _env("SUBSCRICAO_EMAIL"), _env("SUBSCRICAO_SENHA"))
             lido = None
-            for n, versao in enumerate(versoes_recentes(url, token)):   # a mais nova; se vier ruim, a anterior
+            historico = ler_historico(url, token)
+            for n, versao in enumerate(historico[:3]):                  # a mais nova; se vier ruim, a anterior
                 planilha = tmpdir / f"gestao_propostas_{n}.xlsx"
                 try:
                     baixar(url, token, versao["arquivo"], planilha)
@@ -164,6 +185,8 @@ def main() -> int:
         df, diag = lido
         dados = g.montar_dados(df, metas, diag=diag)
         dados["fonte"]["versao_tipo"] = tipo
+        if not a.xlsx:
+            dados["fonte"]["historico"] = resumo_historico(historico)
         if g.conferir_privacidade(dados, g.valores_sensiveis(planilha)):
             raise Falha("conferência de privacidade barrou a publicação (dado pessoal no JSON)")
 
