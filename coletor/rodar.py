@@ -16,6 +16,9 @@ Entradas  : variáveis de ambiente (segredos do GitHub):
               SUBSCRICAO_EMAIL e SUBSCRICAO_SENHA  conta que entra no app (de preferência só leitura)
               TV_CHAVE         frase-chave que cifra os dados (a mesma vai no endereço da TV, depois do #)
               TV_METAS         conteúdo de config/metas.json (as metas não ficam no repositório público)
+              TV_GATILHO       (opcional) token fine-grained do GitHub, só deste repositório, permissão Actions
+                               leitura e escrita: vai CIFRADO no pacote (campo g_ct) e a TV usa para pedir a
+                               rodada seguinte quando o agendador do GitHub falha. Sem ele, nada muda.
             ou, para teste local: --xlsx <planilha> (pula o backend) e --metas <arquivo>.
 Saídas    : <saida>/dados.enc.json (cifrado), <saida>/estado.json (sem dado de negócio) e, com
             --pagina <pasta>, a cópia da página (index.html, mapa_uf.js, logo_branca.png).
@@ -127,12 +130,46 @@ def baixar(url: str, token: str, arquivo: str, destino: Path) -> None:
                 f.write(bloco)
 
 
-def cifrar(dados: dict, chave: str) -> dict:
+def cifrar(dados: dict, chave: str, gatilho: str | None = None) -> dict:
     sal, iv = os.urandom(16), os.urandom(12)
     k = hashlib.pbkdf2_hmac("sha256", chave.encode("utf-8"), sal, ITERACOES, dklen=32)
     ct = AESGCM(k).encrypt(iv, json.dumps(dados, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), None)
     b = lambda x: base64.b64encode(x).decode("ascii")  # noqa: E731
-    return {"v": 1, "kdf": "pbkdf2-sha256", "it": ITERACOES, "salt": b(sal), "iv": b(iv), "ct": b(ct)}
+    pacote = {"v": 1, "kdf": "pbkdf2-sha256", "it": ITERACOES, "salt": b(sal), "iv": b(iv), "ct": b(ct)}
+    if gatilho:                                     # mesma chave, IV próprio: a TV decifra sem derivar de novo
+        g_iv = os.urandom(12)
+        pacote.update(g_iv=b(g_iv), g_ct=b(AESGCM(k).encrypt(g_iv, gatilho.encode("utf-8"), None)))
+    return pacote
+
+
+def decifrar(pacote: dict, chave: str) -> dict:
+    b = base64.b64decode
+    k = hashlib.pbkdf2_hmac("sha256", chave.encode("utf-8"), b(pacote["salt"]), int(pacote.get("it", ITERACOES)), dklen=32)
+    return json.loads(AESGCM(k).decrypt(b(pacote["iv"]), b(pacote["ct"]), None))
+
+
+def publicado_antes(caminho: Path, chave: str) -> dict | None:
+    """Os dados da última publicação (o fluxo baixa o dados.enc.json do Pages antes de coletar)."""
+    try:
+        return decifrar(json.loads(caminho.read_text(encoding="utf-8")), chave)
+    except Exception:  # noqa: BLE001 — primeira execução, chave trocada ou arquivo ausente
+        return None
+
+
+def registrar_versao(anterior: dict | None, dados: dict, vista_em: str) -> list[dict]:
+    """Diário das versões da planilha que a rotina já viu — o histórico do backend passou a listar só a
+    última (dez/2026). Hora da versão, tipo, linhas e apólices do ano; fica no pacote cifrado (40 mais novas)."""
+    def item(d: dict, quando: str | None) -> dict:
+        f = d.get("fonte") or {}
+        return {"gerada_em": f.get("arquivo_modificado_em"), "tipo": f.get("versao_tipo"), "linhas": f.get("linhas"),
+                "apolices_ano": (d.get("kpis") or {}).get("apolices"), "vista_em": quando}
+    vistas = list(((anterior or {}).get("fonte") or {}).get("versoes_vistas") or [])
+    if anterior and not vistas:                     # primeira vez: semeia com a versão publicada antes
+        vistas.append(item(anterior, anterior.get("gerado_em")))
+    atual = item(dados, vista_em)
+    if not vistas or vistas[-1].get("gerada_em") != atual["gerada_em"]:
+        vistas.append(atual)
+    return vistas[-40:]
 
 
 def main() -> int:
@@ -158,6 +195,11 @@ def main() -> int:
         if len(chave) < 16:
             raise Falha("TV_CHAVE curta demais (mínimo 16 caracteres)")
         metas = json.loads(Path(a.metas).read_text(encoding="utf-8")) if a.metas else json.loads(_env("TV_METAS"))
+        anterior = publicado_antes(saida / "dados.enc.json", chave)
+        gatilho = os.environ.get("TV_GATILHO", "").strip() or None
+        if gatilho and not gatilho.startswith(("github_pat_", "ghp_")):
+            print("aviso: TV_GATILHO não parece um token do GitHub — gatilho pela TV desligado", file=sys.stderr)
+            gatilho = None
 
         if a.xlsx:
             planilha, tipo = Path(a.xlsx), "arquivo local"
@@ -187,12 +229,14 @@ def main() -> int:
         dados["fonte"]["versao_tipo"] = tipo
         if not a.xlsx:
             dados["fonte"]["historico"] = resumo_historico(historico)
+        dados["fonte"]["versoes_vistas"] = registrar_versao(anterior, dados, estado["executado_em"])
         if g.conferir_privacidade(dados, g.valores_sensiveis(planilha)):
             raise Falha("conferência de privacidade barrou a publicação (dado pessoal no JSON)")
 
-        pacote = cifrar(dados, chave)
+        pacote = cifrar(dados, chave, gatilho)
         (saida / "dados.enc.json").write_text(json.dumps(pacote, separators=(",", ":")), encoding="utf-8")
-        estado.update(ok=True, planilha_de=dados["fonte"].get("arquivo_modificado_em"), tipo_da_versao=tipo)
+        estado.update(ok=True, planilha_de=dados["fonte"].get("arquivo_modificado_em"), tipo_da_versao=tipo,
+                      gatilho_pela_tv=bool(gatilho))
         print(f"ok · planilha de {estado['planilha_de']} ({tipo}) · dados.enc.json {len(json.dumps(pacote)) / 1024:.0f} KB")
         return 0
     except Falha as e:

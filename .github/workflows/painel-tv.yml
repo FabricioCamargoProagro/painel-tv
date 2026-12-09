@@ -4,12 +4,16 @@
 # A planilha (com dado pessoal) só existe dentro do runner e é apagada no fim; o que vai para o Pages
 # é a página + dados.enc.json (cifrado) + estado.json (sem dado de negócio).
 # Para rodar na hora: Actions → painel-tv → Run workflow.
+# Gatilho pela TV (dez/2026): o agendador do GitHub roda só 1–3 vezes por dia nesta conta. Com o segredo
+# TV_GATILHO (token fine-grained só deste repositório, Actions leitura e escrita), a TV pede a rodada seguinte
+# quando o último "conferido" passa de 10 min (das 6h30 às 21h30). O token vai cifrado no pacote.
 name: painel-tv
 
 on:
   schedule:
     # em UTC; = 7h–20h50 em Brasília (UTC−3), seg a sáb, de 10 em 10 min. O GitHub pula boa parte dos horários
-    # agendados (em 10–12/11 rodou 4 de ~50); mais tentativas compensam. Minutos fora do :00, que é o mais disputado.
+    # agendados (em 10–12/11 rodou 4 de ~50; em dez/2026, 1–3 por dia, com horas de atraso) — fica como reserva
+    # do gatilho pela TV. Minutos fora do :00, que é o mais disputado.
     - cron: "3,13,23,33,43,53 10-23 * * 1-6"
   workflow_dispatch: {}            # botão "Run workflow" para rodar na hora
   push:                            # mudança no painel/rotina publica na hora, sem esperar o horário
@@ -64,6 +68,7 @@ jobs:
           SUBSCRICAO_SENHA: ${{ secrets.SUBSCRICAO_SENHA }}
           TV_CHAVE: ${{ secrets.TV_CHAVE }}
           TV_METAS: ${{ secrets.TV_METAS }}
+          TV_GATILHO: ${{ secrets.TV_GATILHO }}
         run: python coletor/rodar.py --saida site --pagina painel
 
       - uses: actions/configure-pages@v5
