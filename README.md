@@ -10,7 +10,8 @@ origem, gera só números agregados, **cifra** o resultado e publica no GitHub P
 - `config/` — só dados públicos (contornos do IBGE e sedes municipais). As metas vêm do segredo `TV_METAS`.
 
 Segredos (Settings → Secrets and variables → Actions): `SUBSCRICAO_URL`, `SUBSCRICAO_EMAIL`,
-`SUBSCRICAO_SENHA`, `TV_CHAVE`, `TV_METAS`.
+`SUBSCRICAO_SENHA`, `TV_CHAVE`, `TV_METAS` e, opcional, `TV_GATILHO` (token fine-grained só deste repositório,
+Actions leitura e escrita: vai cifrado no pacote e a TV pede a rodada seguinte quando o agendador do GitHub falha).
 
 A TV abre `https://<usuário>.github.io/painel-tv/#k=<TV_CHAVE>` — o que vem depois do `#` não sai
 da TV. Sem a frase, o arquivo publicado é ilegível.
